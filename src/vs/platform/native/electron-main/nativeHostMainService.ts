@@ -1032,6 +1032,36 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 		return clipboard.has(format, type);
 	}
 
+	async readClipboardFilePaths(windowId: number | undefined): Promise<string[]> {
+		if (!isMacintosh) {
+			return [];
+		}
+
+		this.logService.trace('readClipboardFilePaths called');
+
+		const filePaths: string[] = [];
+
+		// macOS Finder copies files as NSPasteboard items with
+		// 'public.file-url' type (modern macOS). Electron's clipboard
+		// API can read this format via readBuffer.
+		if (clipboard.has('public.file-url')) {
+			const buffer = clipboard.readBuffer('public.file-url');
+			if (buffer && buffer.byteLength > 0) {
+				const fileUrl = buffer.toString('utf8').replace(/\0+$/, '').trim();
+				if (fileUrl.startsWith('file://')) {
+					try {
+						const path = decodeURIComponent(fileUrl.slice(7));
+						filePaths.push(path);
+					} catch {
+						this.logService.warn('Failed to decode file URL from clipboard:', fileUrl);
+					}
+				}
+			}
+		}
+
+		return filePaths;
+	}
+
 	//#endregion
 
 

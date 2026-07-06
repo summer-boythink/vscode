@@ -62,11 +62,38 @@ export class NativeClipboardService implements IClipboardService {
 	}
 
 	async readResources(): Promise<URI[]> {
-		return this.bufferToResources(await this.nativeHostService.readClipboardBuffer(NativeClipboardService.FILE_FORMAT));
+		// First try VS Code's own clipboard format (code/file-list)
+		const resources = this.bufferToResources(await this.nativeHostService.readClipboardBuffer(NativeClipboardService.FILE_FORMAT));
+		if (resources.length > 0) {
+			return resources;
+		}
+
+		// Fallback: read native macOS file URLs from clipboard (e.g. from Finder)
+		// https://github.com/microsoft/vscode/issues/323997
+		if (isMacintosh) {
+			const filePaths = await this.nativeHostService.readClipboardFilePaths();
+			if (filePaths.length > 0) {
+				return filePaths.map(p => URI.file(p));
+			}
+		}
+
+		return [];
 	}
 
 	async hasResources(): Promise<boolean> {
-		return this.nativeHostService.hasClipboard(NativeClipboardService.FILE_FORMAT);
+		if (await this.nativeHostService.hasClipboard(NativeClipboardService.FILE_FORMAT)) {
+			return true;
+		}
+
+		// Fallback: check for macOS native file URLs
+		if (isMacintosh) {
+			const filePaths = await this.nativeHostService.readClipboardFilePaths();
+			if (filePaths.length > 0) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	private resourcesToBuffer(resources: URI[]): VSBuffer {
