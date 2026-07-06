@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import * as fs from 'fs';
-import { exec } from 'child_process';
+import { exec, execFileSync } from 'child_process';
 import { app, BrowserWindow, clipboard, contentTracing, Display, Menu, MessageBoxOptions, MessageBoxReturnValue, Notification, OpenDevToolsOptions, OpenDialogOptions, OpenDialogReturnValue, powerMonitor, powerSaveBlocker, SaveDialogOptions, SaveDialogReturnValue, screen, shell, systemPreferences, webContents } from 'electron';
 import { arch, cpus, freemem, loadavg, platform, release, totalmem, type } from 'os';
 import { promisify } from 'util';
@@ -1039,11 +1039,54 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
 
 		this.logService.trace('readClipboardFilePaths called');
 
+		// macOS Finder copies files as multiple NSPasteboardItem objects,
+		// each with 'public.file-url' type. Electron's clipboard API only
+		// reads the first item, so we use osascript (JXA) to enumerate all.
+		// Fall back to Electron API if JXA is unavailable.
+		try {
+			const output = execFileSync('osascript', [
+				'-l', 'JavaScript',
+				'-e', 'ObjC.import("AppKit");',
+				'-e', 'var paths = [];',
+				'-e', 'var items = $.NSPasteboard.generalPasteboard.pasteboardItems;',
+				'-e', 'if (items) {',
+				'-e', '  for (var i = 0; i < items.count; i++) {',
+				'-e', '    var urlStr = items.objectAtIndex(i).stringForType("public.file-url");',
+				'-e', '    if (urlStr) { paths.push(ObjC.unwrap(urlStr)); }',
+				'-e', '  }',
+				'-e', '}',
+				'-e', 'paths.join("\\n")'
+			], { encoding: 'utf8', timeout: 2000 });
+
+			const outputStr = (output || '').toString().trim();
+			if (outputStr) {
+				const filePaths = outputStr.split('\n')
+					.map(line => line.trim())
+					.filter(Boolean)
+					.map(urlStr => {
+						if (!urlStr.startsWith('file://')) {
+							return '';
+						}
+						try {
+							return decodeURIComponent(urlStr.slice(7)).replace(/\0/g, '');
+						} catch {
+							this.logService.warn('Failed to decode file URL from clipboard:', urlStr);
+							return '';
+						}
+					})
+					.filter(Boolean);
+
+				if (filePaths.length > 0) {
+					return filePaths;
+				}
+			}
+		} catch (e) {
+			this.logService.trace('readClipboardFilePaths: osascript failed, falling back to Electron API');
+		}
+
+		// Fallback: read the first item via Electron clipboard API
 		const filePaths: string[] = [];
 
-		// macOS Finder copies files as NSPasteboard items with
-		// 'public.file-url' type (modern macOS). Electron's clipboard
-		// API can read this format via readBuffer.
 		if (clipboard.has('public.file-url')) {
 			const buffer = clipboard.readBuffer('public.file-url');
 			if (buffer && buffer.byteLength > 0) {
